@@ -1,0 +1,89 @@
+
+name: Build HD Rezka Android TV
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'hdrezka.zip'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unpack hdrezka.zip
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ ! -f "hdrezka.zip" ]]; then
+            echo "ERROR: hdrezka.zip must be uploaded to the repository root." >&2
+            exit 1
+          fi
+
+          mkdir -p _hdrezka_source
+          unzip -q hdrezka.zip -d _hdrezka_source
+
+          PROJECT_DIR="$(find "$GITHUB_WORKSPACE/_hdrezka_source" \
+            -type f -name package.json \
+            -not -path '*/node_modules/*' \
+            -print -quit | xargs -r dirname)"
+
+          if [[ -z "$PROJECT_DIR" || ! -f "$PROJECT_DIR/package-lock.json" ]]; then
+            echo "ERROR: package.json or package-lock.json was not found inside hdrezka.zip." >&2
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Using project directory: $PROJECT_DIR"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: _hdrezka_source/**/package-lock.json
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Install dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: npm ci
+
+      - name: Build web assets
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: npm run build
+
+      - name: Sync Capacitor Android
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: npx cap sync android
+
+      - name: Build release APK
+        working-directory: ${{ env.PROJECT_DIR }}/android
+        run: chmod +x gradlew && ./gradlew --no-daemon assembleRelease
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: HD-Rezka-Android-TV-release
+          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
